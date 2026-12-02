@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -43,8 +44,20 @@ jobs:
           VERSION: ${{ inputs.tag }}
         run: |
           python workflow-source/part2/tools/stamp_site.py release/part2/site "$RUNNER_TEMP/site" "$VERSION"
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/site
+      - name: Wait for the Pages artifact to become discoverable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..20}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" \
+              --jq '.artifacts | any(.name == "github-pages" and (.expired | not))' | grep -qx true; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
