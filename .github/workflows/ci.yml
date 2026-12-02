@@ -54,7 +54,15 @@ jobs:
         run: |
           docker build --tag lab-queue:ci part2
           docker run --detach --name queue-smoke -p 127.0.0.1:8000:8000 lab-queue:ci
-          test "$(curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8000/health)" = ok
+          for attempt in {1..20}; do
+            if body=$(curl --fail --silent --max-time 2 http://127.0.0.1:8000/health) && [ "$body" = ok ]; then
+              echo "Queue returned 200 ok"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs queue-smoke
+          exit 1
       - name: Save tested release image
         if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
         run: docker save lab-queue:ci | gzip > queue-image.tar.gz
