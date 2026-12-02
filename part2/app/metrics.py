@@ -31,6 +31,19 @@ class Metrics:
                                  ("operation",), registry=self.registry)
         self.queue_length = Gauge("queue_length", "Entries in the shared queue",
                                   registry=self.registry)
+        # Publish zero values before the first error so rate() can see that increment.
+        for method, route, statuses in (
+            ("GET", "/health", ("200",)),
+            ("POST", "/join", ("200", "400", "503")),
+            ("POST", "/next", ("200", "404", "503")),
+        ):
+            for status in statuses:
+                self.requests.labels(method, route, status)
+                self.duration.labels(method, route, status)
+                if int(status) >= 400:
+                    self.errors.labels(method, route, status)
+        for operation in ("join", "next", "length"):
+            self.db_errors.labels(operation)
 
     def attach(self, length):
         def sample_length():
