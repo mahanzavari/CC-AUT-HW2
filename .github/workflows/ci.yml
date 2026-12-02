@@ -112,7 +112,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     concurrency:
       group: lab-queue-pages
       cancel-in-progress: false
@@ -137,7 +137,16 @@ jobs:
             sleep 2
           done
           exit 1
+      # Pages and the Actions REST API can see newly uploaded artifacts at different times.
+      - run: sleep 10
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Wait for Pages artifact replication before retrying
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 15
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   tag:
