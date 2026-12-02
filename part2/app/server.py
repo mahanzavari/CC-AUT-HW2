@@ -25,8 +25,8 @@ def serve(host: str, port: int, data_dir: str) -> None:
     redis_url = os.environ.get("REDIS_URL")
     metrics = None
     if redis_url:
-        from app.redis_backend import RedisQueue
         from app.metrics import Metrics
+        from app.redis_backend import RedisQueue
 
         metrics = Metrics()
         backend = RedisQueue(redis_url, metrics)
@@ -66,9 +66,9 @@ def serve(host: str, port: int, data_dir: str) -> None:
                         raise ValueError("invalid body length")
                     payload = json.loads(self.rfile.read(size))
                     if not isinstance(payload, dict):
-                        raise ValueError("expected an object")
+                        raise TypeError("expected an object")
                     return 200, str(enqueue(payload.get("name")))
-                except (ValueError, RecursionError):
+                except (ValueError, TypeError, RecursionError):
                     return 400, "invalid name"
             if (self.command, route) == ("POST", "/next"):
                 try:

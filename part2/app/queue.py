@@ -2,10 +2,9 @@
 
 import os
 from contextlib import contextmanager, suppress
+from fcntl import LOCK_EX, flock
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-
-from fcntl import LOCK_EX, flock
 
 
 def validate_name(name: str) -> str:
@@ -34,18 +33,20 @@ def _read(path: Path) -> list[str]:
 
 
 def _write(path: Path, names: list[str]) -> None:
-    temporary = NamedTemporaryFile(
-        dir=path.parent, prefix=".queue-", mode="w", encoding="utf-8", delete=False
-    )
+    temporary_path = None
     try:
-        with temporary:
+        with NamedTemporaryFile(
+            dir=path.parent, prefix=".queue-", mode="w", encoding="utf-8", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
             temporary.writelines(name + "\n" for name in names)
             temporary.flush()
             os.fsync(temporary.fileno())
-        os.replace(temporary.name, path)
+        os.replace(temporary_path, path)
     finally:
-        with suppress(FileNotFoundError):
-            os.unlink(temporary.name)
+        if temporary_path is not None:
+            with suppress(FileNotFoundError):
+                temporary_path.unlink()
 
 
 def join(path: str | Path, name: str) -> int:
