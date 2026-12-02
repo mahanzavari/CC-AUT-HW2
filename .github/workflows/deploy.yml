@@ -1,0 +1,50 @@
+name: Deploy lab queue site from tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: lab-queue-pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: workflow-source
+      - name: Validate the tag input
+        env:
+          VERSION: ${{ inputs.tag }}
+        run: |
+          test -n "$VERSION"
+          git check-ref-format "refs/tags/$VERSION"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: release
+          persist-credentials: false
+      - name: Stamp the selected release artifact
+        env:
+          VERSION: ${{ inputs.tag }}
+        run: |
+          python workflow-source/part2/tools/stamp_site.py release/part2/site "$RUNNER_TEMP/site" "$VERSION"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deployment
+        uses: actions/deploy-pages@v4

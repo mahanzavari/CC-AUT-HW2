@@ -1,0 +1,144 @@
+name: Lab queue CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: part2/Dockerfile
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ruff==0.11.13
+      - run: ruff check --isolated part2/app
+
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: part2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: pytest
+
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          day=$(git show -s --format=%ct HEAD)
+          echo "value=v$(date -u -d "@$day" +%Y.%m.%d)-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Build and verify the image
+        run: |
+          docker build --tag lab-queue:ci part2
+          docker run --detach --name queue-smoke -p 127.0.0.1:8000:8000 lab-queue:ci
+          test "$(curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8000/health)" = ok
+      - name: Save tested release image
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        run: docker save lab-queue:ci | gzip > queue-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        with:
+          name: queue-image
+          path: queue-image.tar.gz
+          compression-level: 0
+
+  push:
+    needs: build
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-image
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the versioned image and latest
+        env:
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          image="ghcr.io/${OWNER,,}/lab-queue"
+          if ! docker buildx imagetools inspect "$image:$VERSION" >/dev/null 2>&1; then
+            docker load -i queue-image.tar.gz
+            docker tag lab-queue:ci "$image:$VERSION"
+            docker push "$image:$VERSION"
+          fi
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$VERSION"
+
+  pages:
+    needs: [build, push]
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: lab-queue-pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp the Pages artifact
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: python part2/tools/stamp_site.py part2/site "$RUNNER_TEMP/site" "$VERSION"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  tag:
+    needs: [build, pages]
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Push an annotated tag for this commit
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            test "$(git cat-file -t "refs/tags/$VERSION")" = tag
+            test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA"
+            exit
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$VERSION" "$GITHUB_SHA" -m "Lab queue commit $GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"

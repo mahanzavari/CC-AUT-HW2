@@ -1,7 +1,11 @@
 """Store the FIFO queue as UTF-8 lines in a shared file."""
 
+import os
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from time import sleep
+from tempfile import NamedTemporaryFile
+
+from fcntl import LOCK_EX, flock
 
 
 def validate_name(name: str) -> str:
@@ -14,6 +18,14 @@ def validate_name(name: str) -> str:
     return name
 
 
+@contextmanager
+def _locked(path: Path):
+    # The lock inode stays put when os.replace swaps the queue file.
+    with path.with_suffix(".lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        yield
+
+
 def _read(path: Path) -> list[str]:
     try:
         return path.read_text(encoding="utf-8").splitlines()
@@ -21,21 +33,37 @@ def _read(path: Path) -> list[str]:
         return []
 
 
+def _write(path: Path, names: list[str]) -> None:
+    temporary = NamedTemporaryFile(
+        dir=path.parent, prefix=".queue-", mode="w", encoding="utf-8", delete=False
+    )
+    try:
+        with temporary:
+            temporary.writelines(name + "\n" for name in names)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary.name, path)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary.name)
+
+
 def join(path: str | Path, name: str) -> int:
     name = validate_name(name)
     path = Path(path)
-    names = _read(path)
-    sleep(0.01)  # Widen the read/write window for the initial experiment.
-    names.append(name)
-    path.write_text("\n".join(names) + "\n", encoding="utf-8")
-    return len(names)
+    with _locked(path):
+        names = _read(path)
+        names.append(name)
+        _write(path, names)
+        return len(names)
 
 
 def take(path: str | Path) -> str:
     path = Path(path)
-    names = _read(path)
-    if not names:
-        raise LookupError("empty")
-    first = names.pop(0)
-    path.write_text("".join(name + "\n" for name in names), encoding="utf-8")
-    return first
+    with _locked(path):
+        names = _read(path)
+        if not names:
+            raise LookupError("empty")
+        first, *remaining = names
+        _write(path, remaining)
+        return first
