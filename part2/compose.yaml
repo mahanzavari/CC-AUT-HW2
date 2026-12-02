@@ -1,0 +1,19 @@
+services:
+  app:
+    build: .
+    environment:
+      PORT: "8000"
+      DATA_DIR: /data
+    volumes:
+      - queue-data:/data
+  proxy:
+    image: ${PROXY_IMAGE:-nginx:1.28-alpine}
+    depends_on:
+      - app
+    ports:
+      - "${APP_PORT:?set APP_PORT in .env}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro,Z
+
+volumes:
+  queue-data:
